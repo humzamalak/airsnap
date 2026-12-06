@@ -1,7 +1,7 @@
 """Tests for Airsnap: synthetic Doppler frames through the real detector.
 
-Run: ~/.hermes/hermes-agent/venv/bin/python test_airsnap.py
-No audio hardware needed.
+Run: python -m pytest test_airsnap.py   (or: python test_airsnap.py)
+No audio hardware or PortAudio needed.
 """
 import numpy as np
 
@@ -23,7 +23,7 @@ def synth_frame(lo=0, hi=0, amp=0.25):
 
 
 def test_pilot_bin():
-    assert airsnap.PILOT_BIN == 810
+    assert airsnap.PILOT_BIN == 811
     assert abs(airsnap.BIN_HZ - 23.4375) < 0.01
 
 
@@ -51,6 +51,43 @@ def test_away():
     assert direction == -1, f"away should be -1, got {direction} ({strength})"
 
 
+def test_tone_loops_seamlessly():
+    """Tone buffer must hold whole cycles, or every loop clicks."""
+    app = airsnap.Airsnap(verbose=False)
+    tone = app.tone.astype(np.float64)
+    step = np.diff(tone).std()
+    assert abs(tone[0] - tone[-1]) < 2 * step * 1.5
+
+
+def test_rest_no_bias():
+    """The played tone alone (as the mic hears it) must give ~0 asymmetry."""
+    app = airsnap.Airsnap(verbose=False)
+    d = app.detector
+    sig = np.tile(app.tone, 8)
+    p = d.pilot_bin
+    for off in (0, 333, 1001, 4000):
+        f = sig[off:off + airsnap.FFT_SIZE]
+        spec = np.abs(np.fft.rfft(f * airsnap.window))
+        up = spec[p + 3:p + 15].sum()
+        dn = spec[p - 15:p - 3].sum()
+        peak = spec[p]
+        assert (up + dn) / peak < 0.01, "pilot leaks into sidebands"
+        assert d.analyze(f)[0] == 0
+
+
+def test_duplex_label_toward():
+    """Higher-frequency reflection (hand toward) must print TOWARD."""
+    import contextlib, io
+    app = airsnap.Airsnap(verbose=True)
+    buf = io.StringIO()
+    out = np.zeros((airsnap.FFT_SIZE, 1), np.float32)
+    with contextlib.redirect_stdout(buf):
+        app._duplex(synth_frame(4, 10).reshape(-1, 1), out,
+                    airsnap.FFT_SIZE, None, None)
+    assert "TOWARD" in buf.getvalue()
+    assert np.abs(out).max() > 0, "pilot tone must be written to output"
+
+
 def test_event_ratelimit():
     d = airsnap.DopplerDetector()
     assert d.event(0.5, now=1.0) is True
@@ -60,6 +97,8 @@ def test_event_ratelimit():
 
 if __name__ == "__main__":
     for fn in [test_pilot_bin, test_silence, test_no_motion,
-               test_toward, test_away, test_event_ratelimit]:
+               test_toward, test_away, test_tone_loops_seamlessly,
+               test_rest_no_bias, test_duplex_label_toward,
+               test_event_ratelimit]:
         fn()
         print(f"PASSED {fn.__name__}")
