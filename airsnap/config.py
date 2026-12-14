@@ -18,7 +18,26 @@ class Config:
     asym_threshold: float = 0.5       # |asymmetry| to fire
     snr_min: float = 20.0             # pilot must exceed noise floor
     min_event_interval: float = 0.06  # s between motion events
-    scroll_scale: float = 2.0         # scroll lines per unit strength
+    scroll_scale: float = 3.0         # scroll lines per event at strength 1.0
+    noise_band: tuple = (100, 700)    # bins used to estimate the noise floor
+
+    # Pilot must be inaudible and inside the speaker/mic band.
+    MIN_PILOT_HZ = 17000.0
+    MAX_PILOT_HZ = 22000.0
+
+    def __post_init__(self):
+        if not self.MIN_PILOT_HZ <= self.pilot_freq <= self.MAX_PILOT_HZ:
+            raise ValueError(
+                f"pilot_freq {self.pilot_freq:g} Hz is outside "
+                f"{self.MIN_PILOT_HZ:g}-{self.MAX_PILOT_HZ:g} Hz")
+        if not 0.0 < self.gain <= 1.0:
+            raise ValueError(f"gain {self.gain:g} must be in (0, 1]")
+        lo_edge = self.pilot_bin - self.pilot_skirt - self.sideband_span
+        hi_edge = self.pilot_bin + self.pilot_skirt + self.sideband_span
+        if lo_edge <= self.noise_band[1] or hi_edge > self.fft_size // 2:
+            raise ValueError(
+                "sidebands overlap the noise band or pass Nyquist; "
+                "change pilot_freq, fft_size or sideband_span")
 
     @property
     def bin_hz(self) -> float:

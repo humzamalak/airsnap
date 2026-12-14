@@ -22,5 +22,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if args.list_devices:
         print(DuplexStream.list_devices())
         return
-    config = Config(pilot_freq=args.freq, gain=args.gain)
+    try:
+        config = Config(pilot_freq=args.freq, gain=args.gain)
+    except ValueError as e:
+        build_parser().error(str(e))
     Airsnap(config, scroll=args.scroll).run()

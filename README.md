@@ -10,7 +10,7 @@ Research / UW UbiComp Lab, CHI 2012).
 
 ## Status
 
-**Working (verified live on this MacBook):** pilot tone playback + mic capture
+**Verified live before the object-oriented rebuild (not yet re-run since):** pilot tone playback + mic capture
 duplex stream, 19 kHz pilot detected with SNR > 1000, sideband-asymmetry
 detector (silence at rest: 0 false events in 3 s), CGEvent scroll posting.
 Phase 1–2 committed. Remaining: real-hand tuning session (thresholds
@@ -40,8 +40,12 @@ The pilot is snapped to the nearest FFT bin centre (19 kHz → 19 007.8 Hz),
 so the tone loops without clicks and does not leak into the sidebands.
 
 Move your hand toward the laptop → `TOWARD (scroll up)`;
-away → `AWAY (scroll down)`. Strength is the Doppler bandwidth in bins
-(velocity proxy).
+away → `AWAY (scroll down)`. Strength is the sideband asymmetry, 0.5–1.0
+(velocity proxy). Each event scrolls 1–3 lines (`Config.scroll_scale`).
+
+`--freq` must be 17000–22000 Hz and `--gain` must be in (0, 1].
+After 2 s the app prints `Pilot OK` or a warning if the mic does not hear
+the tone. With `--scroll` it warns if Accessibility permission is missing.
 
 ## Code structure
 

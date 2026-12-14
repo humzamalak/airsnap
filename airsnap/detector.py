@@ -33,7 +33,8 @@ class DopplerDetector:
     speaker distortion and room reflections give a roughly symmetric
     baseline, so asymmetry cancels it out.
 
-    Stateless: one frame in, one result out.
+    The only state is `pilot_heard`, the result of the most recent frame's
+    pilot check, so the app can warn when the mic does not hear the tone.
     """
 
     def __init__(self, config: Config):
@@ -43,7 +44,8 @@ class DopplerDetector:
         self._up = slice(p + skirt, p + skirt + span)
         self._down = slice(p - skirt - span, p - skirt)
         self._peak = slice(p - 3, p + 4)
-        self._noise = slice(100, 700)
+        self._noise = slice(*config.noise_band)
+        self.pilot_heard = False
 
     @property
     def pilot_bin(self) -> int:
@@ -56,11 +58,17 @@ class DopplerDetector:
     def analyze(self, frame: np.ndarray) -> Optional[Motion]:
         """Return a Motion for a raw mic frame, or None if no motion."""
         cfg = self._cfg
+        self.pilot_heard = False
+        if len(frame) != cfg.fft_size:
+            return None  # wrong block size: cannot analyse
         spec = self.spectrum(frame)
         peak = float(spec[self._peak].max())
         noise = float(np.median(spec[self._noise]))
+        if not (np.isfinite(peak) and np.isfinite(noise)):
+            return None  # NaN/inf in the input
         if peak < max(noise * cfg.snr_min, 1e-9):
             return None  # pilot not heard
+        self.pilot_heard = True
 
         up = float(spec[self._up].sum())
         down = float(spec[self._down].sum())

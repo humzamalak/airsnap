@@ -143,12 +143,40 @@ def test_console_labels():
     assert lines[1].startswith("AWAY")
 
 
-def test_scroll_sign():
-    """TOWARD = scroll up = positive CGEvent wheel delta."""
-    s = QuartzScroller(CFG.scroll_scale)
-    assert s.lines_for(Motion(Direction.TOWARD, 0.5)) == 40
-    assert s.lines_for(Motion(Direction.AWAY, 0.5)) == -40
+class FakeQuartz:
+    kCGScrollEventUnitLine = "line"
+    kCGHIDEventTap = "tap"
+
+    def __init__(self):
+        self.posted = []
+
+    def CGEventCreateScrollWheelEvent(self, src, unit, count, delta):
+        return (unit, count, delta)
+
+    def CGEventPost(self, tap, ev):
+        self.posted.append(ev)
+
+
+def test_scroll_sign_and_size():
+    """TOWARD = scroll up = positive wheel delta; a few lines per event."""
+    s = QuartzScroller(CFG.scroll_scale, quartz=FakeQuartz())
+    assert s.lines_for(Motion(Direction.TOWARD, 1.0)) == 3
+    assert s.lines_for(Motion(Direction.AWAY, 0.5)) == -2
     assert s.lines_for(Motion(Direction.AWAY, 0.0)) == -1
+
+
+def test_scroll_posts_event():
+    q = FakeQuartz()
+    QuartzScroller(CFG.scroll_scale, quartz=q).handle(Motion(Direction.TOWARD, 0.9))
+    assert q.posted == [("line", 1, 3)]
+
+
+def test_scroll_rate_is_sane():
+    """Worst case: event every block at max strength. Keep under 100 lines/s."""
+    s = QuartzScroller(CFG.scroll_scale, quartz=FakeQuartz())
+    blocks_per_s = CFG.sample_rate / CFG.fft_size
+    events_per_s = min(blocks_per_s, 1 / CFG.min_event_interval)
+    assert events_per_s * s.lines_for(Motion(Direction.TOWARD, 1.0)) < 100
 
 
 # ---------- Engine ----------
@@ -182,9 +210,133 @@ def test_engine_respects_rate_limit():
     assert len(rec.seen) == 1
 
 
+# ---------- Robustness (adversarial review) ----------
+
+@pytest.mark.parametrize("freq", [0, -1000, 50, 300, 5000, 16999, 22001, 24000, 30000])
+def test_config_rejects_bad_freq(freq):
+    with pytest.raises(ValueError):
+        Config(pilot_freq=freq)
+
+
+@pytest.mark.parametrize("gain", [0, -0.1, 1.5])
+def test_config_rejects_bad_gain(gain):
+    with pytest.raises(ValueError):
+        Config(gain=gain)
+
+
+@pytest.mark.parametrize("freq", [17000, 18500, 19000, 21000, 22000])
+def test_valid_freqs_detect_both_directions(freq):
+    c = Config(pilot_freq=freq)
+    d = DopplerDetector(c)
+    t = np.arange(c.fft_size) / c.sample_rate
+    for lo, hi, want in ((4, 10, Direction.TOWARD), (-10, -4, Direction.AWAY)):
+        f = 0.5 * np.sin(2 * np.pi * c.tone_freq * t)
+        for fr in np.linspace(c.tone_freq + lo * c.bin_hz, c.tone_freq + hi * c.bin_hz, 12):
+            f = f + 0.25 * np.sin(2 * np.pi * fr * t + fr)
+        m = d.analyze(f)
+        assert m is not None and m.direction is want
+
+
+def test_nan_input_is_ignored():
+    assert DopplerDetector(CFG).analyze(np.full(CFG.fft_size, np.nan)) is None
+
+
+def test_wrong_block_size_is_ignored():
+    assert DopplerDetector(CFG).analyze(np.zeros(1024)) is None
+
+
+def test_callback_survives_handler_error(capsys):
+    """An exception must not escape: sounddevice would abort the stream."""
+    class Boom:
+        def handle(self, motion):
+            raise RuntimeError("boom")
+    eng = make_engine([Boom()])
+    out = np.zeros((CFG.fft_size, 1), np.float32)
+    for _ in range(3):
+        eng.callback(synth_frame(4, 10).reshape(-1, 1), out, CFG.fft_size, None, None)
+    assert eng.errors == 3
+    assert capsys.readouterr().err.count("error in audio callback") == 1  # reported once
+    assert np.abs(out).max() > 0  # tone still written
+
+
+def test_stereo_output_gets_tone_on_both_channels():
+    eng = make_engine([])
+    out = np.zeros((CFG.fft_size, 2), np.float32)
+    eng.process(synth_frame().reshape(-1, 1), out)
+    np.testing.assert_array_equal(out[:, 0], out[:, 1])
+    assert np.abs(out).max() > 0
+
+
+def test_pilot_counters():
+    eng = make_engine([])
+    out = np.zeros((CFG.fft_size, 1), np.float32)
+    eng.process(synth_frame().reshape(-1, 1), out)
+    eng.process(np.zeros((CFG.fft_size, 1), np.float32), out)
+    assert (eng.blocks, eng.blocks_with_pilot) == (2, 1)
+
+
+def test_health_check_warns_when_pilot_missing(capsys):
+    from airsnap.app import HealthCheck
+    eng = make_engine([])
+    out = np.zeros((CFG.fft_size, 1), np.float32)
+    for _ in range(10):
+        eng.process(np.zeros((CFG.fft_size, 1), np.float32), out)
+    h = HealthCheck(eng)
+    h.tick(0.5)
+    assert capsys.readouterr().err == ""
+    h.tick(2.5)
+    h.tick(3.0)
+    assert capsys.readouterr().err.count("WARNING") == 1
+
+
 # ---------- CLI ----------
 
 def test_cli_defaults_match_config():
     args = build_parser().parse_args([])
     assert args.freq == CFG.pilot_freq and args.gain == CFG.gain
     assert args.scroll is False
+
+
+def test_cli_rejects_bad_freq():
+    from airsnap.cli import main
+    with pytest.raises(SystemExit):
+        main(["--freq", "30000"])
+
+
+# ---------- Audio stream (fake sounddevice) ----------
+
+class FakeStream:
+    def __init__(self, active_ticks, **kw):
+        self.kw, self._ticks, self.closed = kw, active_ticks, False
+
+    def start(self):
+        pass
+
+    @property
+    def active(self):
+        self._ticks -= 1
+        return self._ticks >= 0
+
+    def stop(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def test_run_forever_exits_when_stream_dies(monkeypatch):
+    """A stream aborted by PortAudio must not leave the app hanging silently."""
+    import sys
+    import types
+    from airsnap.audio import DuplexStream
+    made = []
+    fake = types.SimpleNamespace(
+        Stream=lambda **kw: made.append(FakeStream(2, **kw)) or made[-1],
+        query_devices=lambda kind=None: {"max_output_channels": 2})
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    ticks = []
+    with pytest.raises(RuntimeError, match="stopped unexpectedly"):
+        DuplexStream(CFG, lambda *a: None).run_forever(on_tick=ticks.append)
+    assert made[0].closed and len(ticks) == 2
+    assert made[0].kw["channels"] == (1, 2)

@@ -29,24 +29,44 @@ class ConsoleReporter:
 class QuartzScroller:
     """Posts native macOS scroll-wheel events (CGEvent).
 
-    Quartz is imported on first use, so the class can be built and tested
-    on any platform.
+    Pass `quartz` to inject a fake in tests. Otherwise Quartz is imported
+    here, at construction, so a missing pyobjc fails at startup and the slow
+    import never runs inside the realtime audio callback.
     """
 
-    def __init__(self, scale: float):
+    def __init__(self, scale: float, quartz=None):
         self._scale = scale
-        self._quartz = None
+        if quartz is None:
+            import Quartz as quartz
+        self._quartz = quartz
 
     def lines_for(self, motion: Motion) -> int:
-        """Signed wheel delta. Positive moves content down = scroll up."""
-        lines = int(max(1, motion.strength * 40 * self._scale))
+        """Signed wheel delta in lines. Positive moves content down = scroll up.
+
+        Events fire about 12 times a second during a gesture, so a few lines
+        per event is enough.
+        """
+        lines = max(1, int(round(motion.strength * self._scale)))
         return lines if motion.direction is Direction.TOWARD else -lines
 
     def handle(self, motion: Motion) -> None:
-        if self._quartz is None:
-            import Quartz
-            self._quartz = Quartz
         q = self._quartz
         ev = q.CGEventCreateScrollWheelEvent(
             None, q.kCGScrollEventUnitLine, 1, self.lines_for(motion))
         q.CGEventPost(q.kCGHIDEventTap, ev)
+
+
+def accessibility_trusted() -> Optional[bool]:
+    """True/False if macOS says this process may post input events.
+    None if it cannot be checked (not macOS)."""
+    try:
+        import ctypes
+        import ctypes.util
+        path = ctypes.util.find_library("ApplicationServices")
+        if not path:
+            return None
+        lib = ctypes.cdll.LoadLibrary(path)
+        lib.AXIsProcessTrusted.restype = ctypes.c_bool
+        return bool(lib.AXIsProcessTrusted())
+    except (OSError, AttributeError):
+        return None
