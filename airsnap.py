@@ -19,18 +19,27 @@ import sys
 import time
 
 import numpy as np
-import sounddevice as sd
 
 # ---------- Tuning ----------
 PILOT_FREQ = 19000
 SAMPLE_RATE = 48000
 FFT_SIZE = 2048
-BIN_HZ = SAMPLE_RATE / FFT_SIZE            # 23.4 Hz per bin
-PILOT_BIN = int(PILOT_FREQ / BIN_HZ)       # 810
+BIN_HZ = SAMPLE_RATE / FFT_SIZE            # 23.4375 Hz per bin
+
+
+def pilot_bin_for(freq):
+    """Nearest FFT bin to freq. The tone is played exactly at that bin's
+    centre, so (a) the pilot does not leak unevenly into one sideband and
+    (b) the FFT_SIZE-sample tone buffer holds a whole number of cycles and
+    loops without a click."""
+    return int(round(freq / BIN_HZ))
+
+
+PILOT_BIN = pilot_bin_for(PILOT_FREQ)      # 811 -> 19007.8 Hz
 PILOT_SKIRT = 3                            # bins either side of pilot to skip
 SIDEBAND_SPAN = 12                         # bins of sideband to integrate
-SIDEBAND_RATIO = 0.15                      # (legacy) sideband/peak ratio
-ASYM_THRESHOLD = 0.5                       # |asymmetry| to fire (rest ≈ 0.2)
+SIDEBAND_MIN = 0.02                        # (up+down)/peak floor: ignore noise-only frames
+ASYM_THRESHOLD = 0.5                       # |asymmetry| to fire
 SNR_MIN = 20.0                             # pilot must exceed noise floor
 MIN_EVENT_INTERVAL = 0.06                  # s between motion events
 SCROLL_SCALE = 2.0                         # scroll lines per unit strength
@@ -50,7 +59,8 @@ class DopplerDetector:
     def analyze(self, frame):
         """Return (direction, strength) for a raw mic frame.
 
-        direction: -1 toward (scroll up), +1 away (scroll down), 0 none.
+        direction: +1 toward (reflection shifted up -> scroll up),
+                   -1 away (reflection shifted down -> scroll down), 0 none.
         strength: sideband asymmetry in [-1, 1] (velocity proxy).
 
         Uses up-vs-down sideband asymmetry rather than absolute sideband
@@ -68,6 +78,8 @@ class DopplerDetector:
         p = self.pilot_bin
         up = float(np.sum(spec[p + PILOT_SKIRT:p + PILOT_SKIRT + SIDEBAND_SPAN]))
         down = float(np.sum(spec[p - PILOT_SKIRT - SIDEBAND_SPAN:p - PILOT_SKIRT]))
+        if up + down < SIDEBAND_MIN * peak:
+            return 0, 0.0
         asym = (up - down) / (up + down + 1e-9)
         if abs(asym) < ASYM_THRESHOLD:
             return 0, 0.0
@@ -75,7 +87,8 @@ class DopplerDetector:
 
     def event(self, strength, now=None):
         """Rate-limit events. True if this one should fire."""
-        now = now or time.time()
+        if now is None:
+            now = time.time()
         if now - self.last_event < MIN_EVENT_INTERVAL:
             return False
         self.last_event = now
@@ -86,8 +99,9 @@ def scroll_native(direction, strength):
     """CGEvent scroll — smooth, no third-party GUI deps."""
     import Quartz
     lines = int(max(1, strength * 40 * SCROLL_SCALE))
-    # direction -1 = hand toward laptop = scroll up (wheel up)
-    delta = -lines if direction < 0 else lines
+    # direction +1 = hand toward laptop = scroll up.
+    # CGEvent wheel delta: positive = content moves down = scroll up.
+    delta = lines if direction > 0 else -lines
     ev = Quartz.CGEventCreateScrollWheelEvent(
         None, Quartz.kCGScrollEventUnitLine, 1, delta)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
@@ -98,8 +112,10 @@ class Airsnap:
         self.gain = gain
         self.scroll = scroll
         self.verbose = verbose
-        self.detector = DopplerDetector(int(freq / BIN_HZ))
-        phase = np.arange(FFT_SIZE) * 2 * np.pi * freq / SAMPLE_RATE
+        pilot_bin = pilot_bin_for(freq)
+        self.freq = pilot_bin * BIN_HZ         # snapped to bin centre
+        self.detector = DopplerDetector(pilot_bin)
+        phase = np.arange(FFT_SIZE) * 2 * np.pi * self.freq / SAMPLE_RATE
         self.tone = (gain * np.sin(phase)).astype(np.float32)
         self.tone_pos = 0
 
@@ -121,15 +137,17 @@ class Airsnap:
         if self.scroll:
             scroll_native(direction, strength)
         if self.verbose:
-            label = "TOWARD scroll-up  " if direction < 0 else "AWAY   scroll-down"
+            label = "TOWARD scroll-up  " if direction > 0 else "AWAY   scroll-down"
             print(f"{label} strength={strength:.2f}")
 
     def run(self):
+        import sounddevice as sd
         self.stream = sd.Stream(
             samplerate=SAMPLE_RATE, blocksize=FFT_SIZE, channels=1,
             dtype="float32", callback=self._duplex)
         mode = "scrolling" if self.scroll else "readout"
-        print(f"Airsnap: pilot {PILOT_FREQ / 1000:.1f} kHz, mode={mode}")
+        self.stream.start()
+        print(f"Airsnap: pilot {self.freq / 1000:.2f} kHz, mode={mode}")
         print("Move your hand toward/away from the laptop. Ctrl-C to stop.")
         try:
             while True:
@@ -149,6 +167,7 @@ def main():
     ap.add_argument("--list-devices", action="store_true")
     args = ap.parse_args()
     if args.list_devices:
+        import sounddevice as sd
         print(sd.query_devices())
         return
     Airsnap(freq=args.freq, gain=args.gain, scroll=args.scroll).run()

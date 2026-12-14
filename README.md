@@ -33,7 +33,11 @@ python airsnap.py                 # 19 kHz pilot, live motion readout
 python airsnap.py --freq 18500    # if speakers roll off too high
 python airsnap.py --scroll        # also post real scroll events
 python airsnap.py --list-devices  # inspect audio devices
+python -m pytest test_airsnap.py  # tests (no audio hardware needed)
 ```
+
+The pilot is snapped to the nearest FFT bin centre (19 kHz → 19 007.8 Hz),
+so the tone loops without clicks and does not leak into the sidebands.
 
 Move your hand toward the laptop → `TOWARD (scroll up)`;
 away → `AWAY (scroll down)`. Strength is the Doppler bandwidth in bins
