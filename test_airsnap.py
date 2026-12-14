@@ -340,3 +340,109 @@ def test_run_forever_exits_when_stream_dies(monkeypatch):
         DuplexStream(CFG, lambda *a: None).run_forever(on_tick=ticks.append)
     assert made[0].closed and len(ticks) == 2
     assert made[0].kw["channels"] == (1, 2)
+
+
+# ---------- State-machine audit ----------
+
+from airsnap import GestureState, GestureTracker  # noqa: E402
+
+TOWARD = Motion(Direction.TOWARD, 0.8)
+AWAY = Motion(Direction.AWAY, 0.8)
+BLOCK = CFG.fft_size / CFG.sample_rate  # ~43 ms
+
+
+def run_gesture(frames, hold):
+    """Feed frames (Direction or None) one block apart; return scroll signs."""
+    t = [0.0]
+    rec = Recorder()
+    eng = AirsnapEngine(PilotTone(CFG), DopplerDetector(CFG),
+                        RateLimiter(CFG.min_event_interval), [rec],
+                        gesture=GestureTracker(hold), clock=lambda: t[0])
+    out = np.zeros((CFG.fft_size, 1), np.float32)
+    for f in frames:
+        frame = {None: synth_frame(), Direction.TOWARD: synth_frame(4, 10),
+                 Direction.AWAY: synth_frame(-10, -4)}[f]
+        eng.process(frame.reshape(-1, 1), out)
+        t[0] += BLOCK
+    return [int(m.direction) for m in rec.seen]
+
+
+STROKE_AND_RETURN = [Direction.TOWARD] * 4 + [None] + [Direction.AWAY] * 4 + [None] * 3
+
+
+def test_return_stroke_cancels_without_tracker():
+    """Audit bug 1 (TLC trace Gesture.tla, Fixed=FALSE): old behaviour."""
+    signs = run_gesture(STROKE_AND_RETURN, hold=0.0)
+    assert 1 in signs and -1 in signs
+
+
+def test_return_stroke_is_dropped_with_tracker():
+    signs = run_gesture(STROKE_AND_RETURN, hold=CFG.gesture_hold)
+    assert signs and set(signs) == {1}
+
+
+def test_away_gesture_return_is_dropped():
+    frames = [Direction.AWAY] * 4 + [Direction.TOWARD] * 4
+    assert set(run_gesture(frames, hold=CFG.gesture_hold)) == {-1}
+
+
+def test_new_gesture_after_quiet_can_reverse():
+    quiet = [None] * (int(CFG.gesture_hold / BLOCK) + 2)
+    frames = [Direction.TOWARD] * 3 + quiet + [Direction.AWAY] * 3
+    signs = run_gesture(frames, hold=CFG.gesture_hold)
+    assert signs[0] == 1 and signs[-1] == -1
+
+
+def test_gesture_tracker_transitions():
+    g = GestureTracker(0.25)
+    assert g.state(0.0) is GestureState.IDLE
+    assert g.accept(TOWARD, 0.0) and g.state(0.1) is GestureState.ACTIVE
+    assert g.accept(TOWARD, 0.1)
+    assert not g.accept(AWAY, 0.2)           # return stroke dropped
+    assert not g.accept(AWAY, 0.4)           # still inside hold: dropped
+    assert g.state(0.66) is GestureState.IDLE
+    assert g.accept(AWAY, 0.7) and g.direction is Direction.AWAY
+
+
+def test_config_rejects_negative_hold():
+    with pytest.raises(ValueError):
+        Config(gesture_hold=-1)
+
+
+class FailingStartStream(FakeStream):
+    def start(self):
+        raise RuntimeError("device busy")
+
+
+def test_stream_closed_when_start_fails(monkeypatch):
+    """Audit bug 2 (TLC trace Stream.tla, Fixed=FALSE)."""
+    import sys
+    import types
+    from airsnap.audio import DuplexStream
+    made = []
+    fake = types.SimpleNamespace(
+        Stream=lambda **kw: made.append(FailingStartStream(1, **kw)) or made[-1],
+        query_devices=lambda kind=None: {"max_output_channels": 2})
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    with pytest.raises(RuntimeError, match="device busy"):
+        DuplexStream(CFG, lambda *a: None).run_forever()
+    assert made[0].closed
+
+
+def test_health_check_warns_when_no_blocks(capsys):
+    from airsnap.app import HealthCheck
+    HealthCheck(make_engine([])).tick(2.5)
+    assert "no audio blocks" in capsys.readouterr().err
+
+
+def test_repeated_callback_errors_are_reported_again(capsys):
+    class Boom:
+        def handle(self, motion):
+            raise RuntimeError("boom")
+    eng = make_engine([Boom()])
+    eng.ERROR_REPORT_EVERY = 3
+    out = np.zeros((CFG.fft_size, 1), np.float32)
+    for _ in range(6):
+        eng.callback(synth_frame(4, 10).reshape(-1, 1), out, CFG.fft_size, None, None)
+    err = capsys.readouterr().err
+    assert "3 callback errors" in err and "6 callback errors" in err

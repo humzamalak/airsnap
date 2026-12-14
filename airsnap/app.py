@@ -6,6 +6,7 @@ from .audio import DuplexStream
 from .config import Config
 from .detector import DopplerDetector
 from .engine import AirsnapEngine
+from .gesture import GestureTracker
 from .handlers import ConsoleReporter, QuartzScroller, accessibility_trusted
 from .limiter import RateLimiter
 from .tone import PilotTone
@@ -26,7 +27,12 @@ class HealthCheck:
             return
         self._done = True
         e = self._engine
-        heard = e.blocks_with_pilot / e.blocks if e.blocks else 0.0
+        if e.blocks == 0:
+            print("WARNING: no audio blocks received in 2 s. Check that the "
+                  "audio devices are free and Microphone permission is given.",
+                  file=sys.stderr)
+            return
+        heard = e.blocks_with_pilot / e.blocks
         if heard < self.MIN_HEARD_FRACTION:
             print(
                 f"WARNING: pilot heard in only {heard:.0%} of {e.blocks} blocks. "
@@ -54,6 +60,7 @@ class Airsnap:
             detector=DopplerDetector(config),
             limiter=RateLimiter(config.min_event_interval),
             handlers=handlers,
+            gesture=GestureTracker(config.gesture_hold),
         )
         self.health = HealthCheck(self.engine)
 

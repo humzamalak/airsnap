@@ -14,12 +14,13 @@ from .app import Airsnap
 from .config import Config
 from .detector import Direction, DopplerDetector, Motion
 from .engine import AirsnapEngine
+from .gesture import GestureState, GestureTracker
 from .handlers import ConsoleReporter, MotionHandler, QuartzScroller
 from .limiter import RateLimiter
 from .tone import PilotTone
 
 __all__ = [
     "Airsnap", "AirsnapEngine", "Config", "ConsoleReporter", "Direction",
-    "DopplerDetector", "Motion", "MotionHandler", "PilotTone",
+    "DopplerDetector", "GestureState", "GestureTracker", "Motion", "MotionHandler", "PilotTone",
     "QuartzScroller", "RateLimiter",
 ]

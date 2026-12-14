@@ -36,9 +36,9 @@ class DuplexStream:
             samplerate=self._cfg.sample_rate, blocksize=self._cfg.fft_size,
             channels=(1, self._output_channels(sd)), dtype="float32",
             callback=self._callback)
-        stream.start()
-        start = time.monotonic()
         try:
+            stream.start()
+            start = time.monotonic()
             while stream.active:
                 time.sleep(0.05)
                 if on_tick is not None:

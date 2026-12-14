@@ -1,27 +1,35 @@
 """One audio block in, one audio block out: the core loop body."""
 
 import sys
+import time
 import traceback
-from typing import Iterable, List
+from typing import Callable, Iterable, List, Optional
 
 import numpy as np
 
 from .detector import DopplerDetector
+from .gesture import GestureTracker
 from .handlers import MotionHandler
 from .limiter import RateLimiter
 from .tone import PilotTone
 
 
 class AirsnapEngine:
-    """Joins the tone, detector, limiter and handlers.
+    """Joins the tone, detector, gesture tracker, limiter and handlers.
 
     Has no audio-device code, so it runs the same in tests and live.
     Counts blocks so the app can report whether the pilot is heard.
     """
 
+    ERROR_REPORT_EVERY = 500  # blocks (~21 s) between repeat error reports
+
     def __init__(self, tone: PilotTone, detector: DopplerDetector,
-                 limiter: RateLimiter, handlers: Iterable[MotionHandler]):
+                 limiter: RateLimiter, handlers: Iterable[MotionHandler],
+                 gesture: Optional[GestureTracker] = None,
+                 clock: Callable[[], float] = time.monotonic):
         self.tone = tone
+        self.gesture = gesture if gesture is not None else GestureTracker(0.0)
+        self._clock = clock
         self.detector = detector
         self.limiter = limiter
         self.handlers: List[MotionHandler] = list(handlers)
@@ -37,7 +45,12 @@ class AirsnapEngine:
         motion = self.detector.analyze(indata[:, 0])
         if self.detector.pilot_heard:
             self.blocks_with_pilot += 1
-        if motion is None or not self.limiter.allow():
+        if motion is None:
+            return
+        now = self._clock()
+        if not self.gesture.accept(motion, now):
+            return  # return stroke of the current gesture
+        if not self.limiter.allow(now):
             return
         for handler in self.handlers:
             handler.handle(motion)
@@ -57,3 +70,5 @@ class AirsnapEngine:
             if self.errors == 1:
                 traceback.print_exc()
                 print("[airsnap: error in audio callback; continuing]", file=sys.stderr)
+            elif self.errors % self.ERROR_REPORT_EVERY == 0:
+                print(f"[airsnap: {self.errors} callback errors so far]", file=sys.stderr)

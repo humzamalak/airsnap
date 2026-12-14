@@ -42,6 +42,8 @@ so the tone loops without clicks and does not leak into the sidebands.
 Move your hand toward the laptop → `TOWARD (scroll up)`;
 away → `AWAY (scroll down)`. Strength is the sideband asymmetry, 0.5–1.0
 (velocity proxy). Each event scrolls 1–3 lines (`Config.scroll_scale`).
+The return stroke of a gesture is ignored: after a stroke, motion in the
+other direction is dropped until 0.25 s of no motion (`Config.gesture_hold`).
 
 `--freq` must be 17000–22000 Hz and `--gain` must be in (0, 1].
 After 2 s the app prints `Pilot OK` or a warning if the mic does not hear
@@ -56,6 +58,7 @@ the tone. With `--scroll` it warns if Accessibility permission is missing.
 | `Config` | `config.py` | Immutable tuning values; derives `bin_hz`, `pilot_bin`, `tone_freq` |
 | `PilotTone` | `tone.py` | Looping, click-free pilot sine buffer |
 | `DopplerDetector` | `detector.py` | Frame in → `Motion(direction, strength)` or `None` |
+| `GestureTracker` | `gesture.py` | Explicit IDLE/ACTIVE gesture state; drops the return stroke |
 | `RateLimiter` | `limiter.py` | At most one event per interval |
 | `ConsoleReporter`, `QuartzScroller` | `handlers.py` | Act on a `Motion` (print / post scroll) |
 | `AirsnapEngine` | `engine.py` | One audio block: write tone, detect, rate-limit, dispatch |

@@ -18,6 +18,7 @@ class Config:
     asym_threshold: float = 0.5       # |asymmetry| to fire
     snr_min: float = 20.0             # pilot must exceed noise floor
     min_event_interval: float = 0.06  # s between motion events
+    gesture_hold: float = 0.25        # s of quiet that ends a gesture (0 = off)
     scroll_scale: float = 3.0         # scroll lines per event at strength 1.0
     noise_band: tuple = (100, 700)    # bins used to estimate the noise floor
 
@@ -30,6 +31,8 @@ class Config:
             raise ValueError(
                 f"pilot_freq {self.pilot_freq:g} Hz is outside "
                 f"{self.MIN_PILOT_HZ:g}-{self.MAX_PILOT_HZ:g} Hz")
+        if self.gesture_hold < 0:
+            raise ValueError("gesture_hold must be >= 0")
         if not 0.0 < self.gain <= 1.0:
             raise ValueError(f"gain {self.gain:g} must be in (0, 1]")
         lo_edge = self.pilot_bin - self.pilot_skirt - self.sideband_span
