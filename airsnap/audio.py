@@ -6,6 +6,10 @@ from typing import Callable, Optional
 from .config import Config
 
 
+class AudioError(RuntimeError):
+    """The audio devices could not be opened, or the stream stopped."""
+
+
 class DuplexStream:
     """Full-duplex stream: mono input, pilot on up to 2 output channels.
 
@@ -32,18 +36,26 @@ class DuplexStream:
         thread, for status checks that must not run in the audio callback.
         """
         import sounddevice as sd
-        stream = sd.Stream(
-            samplerate=self._cfg.sample_rate, blocksize=self._cfg.fft_size,
-            channels=(1, self._output_channels(sd)), dtype="float32",
-            callback=self._callback)
         try:
-            stream.start()
+            stream = sd.Stream(
+                samplerate=self._cfg.sample_rate, blocksize=self._cfg.fft_size,
+                channels=(1, self._output_channels(sd)), dtype="float32",
+                callback=self._callback)
+        except sd.PortAudioError as e:
+            raise AudioError(
+                f"cannot open audio devices at {self._cfg.sample_rate} Hz: {e}. "
+                "Use the built-in speakers and mic, or run --list-devices.") from e
+        try:
+            try:
+                stream.start()
+            except sd.PortAudioError as e:
+                raise AudioError(f"cannot start audio stream: {e}") from e
             start = time.monotonic()
             while stream.active:
                 time.sleep(0.05)
                 if on_tick is not None:
                     on_tick(time.monotonic() - start)
-            raise RuntimeError("audio stream stopped unexpectedly")
+            raise AudioError("audio stream stopped unexpectedly")
         except KeyboardInterrupt:
             pass
         finally:

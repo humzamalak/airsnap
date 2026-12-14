@@ -53,7 +53,10 @@ class AirsnapEngine:
         if not self.limiter.allow(now):
             return
         for handler in self.handlers:
-            handler.handle(motion)
+            try:
+                handler.handle(motion)
+            except Exception:
+                self._record_error()  # one bad handler must not block the rest
 
     def callback(self, indata, outdata, frames, time_info, status) -> None:
         """sounddevice Stream callback.
@@ -66,9 +69,13 @@ class AirsnapEngine:
         try:
             self.process(indata, outdata)
         except Exception:
-            self.errors += 1
-            if self.errors == 1:
-                traceback.print_exc()
-                print("[airsnap: error in audio callback; continuing]", file=sys.stderr)
-            elif self.errors % self.ERROR_REPORT_EVERY == 0:
-                print(f"[airsnap: {self.errors} callback errors so far]", file=sys.stderr)
+            self._record_error()
+
+    def _record_error(self) -> None:
+        """Count an error. Print the first in full, then a count every N."""
+        self.errors += 1
+        if self.errors == 1:
+            traceback.print_exc()
+            print("[airsnap: error in audio callback; continuing]", file=sys.stderr)
+        elif self.errors % self.ERROR_REPORT_EVERY == 0:
+            print(f"[airsnap: {self.errors} callback errors so far]", file=sys.stderr)

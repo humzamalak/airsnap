@@ -1,10 +1,11 @@
 """Command-line entry point."""
 
 import argparse
+import sys
 from typing import Optional, Sequence
 
 from .app import Airsnap
-from .audio import DuplexStream
+from .audio import AudioError, DuplexStream
 from .config import Config
 
 
@@ -17,13 +18,22 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def main(argv: Optional[Sequence[str]] = None) -> None:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if args.list_devices:
         print(DuplexStream.list_devices())
-        return
+        return 0
     try:
         config = Config(pilot_freq=args.freq, gain=args.gain)
     except ValueError as e:
         build_parser().error(str(e))
-    Airsnap(config, scroll=args.scroll).run()
+    try:
+        Airsnap(config, scroll=args.scroll).run()
+    except ImportError as e:
+        print(f"airsnap: {e}. Install with: pip install -r requirements.txt",
+              file=sys.stderr)
+        return 1
+    except AudioError as e:
+        print(f"airsnap: {e}", file=sys.stderr)
+        return 1
+    return 0
