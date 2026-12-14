@@ -46,8 +46,8 @@ The return stroke of a gesture is ignored: after a stroke, motion in the
 other direction is dropped until 0.25 s of no motion (`Config.gesture_hold`).
 
 `--freq` must be 17000–22000 Hz and `--gain` must be in (0, 1].
-After 2 s the app prints `Pilot OK` or a warning if the mic does not hear
-the tone. With `--scroll` it warns if Accessibility permission is missing.
+Every 2 s the app checks that the mic hears the tone. It prints `Pilot OK`
+or a warning when this changes (for example, headphones plugged in). With `--scroll` it warns if Accessibility permission is missing.
 
 ## Code structure
 

@@ -305,6 +305,10 @@ def test_cli_rejects_bad_freq():
 
 # ---------- Audio stream (fake sounddevice) ----------
 
+class FakePortAudioError(Exception):
+    pass
+
+
 class FakeStream:
     def __init__(self, active_ticks, **kw):
         self.kw, self._ticks, self.closed = kw, active_ticks, False
@@ -332,7 +336,8 @@ def test_run_forever_exits_when_stream_dies(monkeypatch):
     made = []
     fake = types.SimpleNamespace(
         Stream=lambda **kw: made.append(FakeStream(2, **kw)) or made[-1],
-        query_devices=lambda kind=None: {"max_output_channels": 2})
+        query_devices=lambda kind=None: {"max_output_channels": 2},
+        PortAudioError=FakePortAudioError)
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
     monkeypatch.setattr("time.sleep", lambda s: None)
     ticks = []
@@ -422,7 +427,8 @@ def test_stream_closed_when_start_fails(monkeypatch):
     made = []
     fake = types.SimpleNamespace(
         Stream=lambda **kw: made.append(FailingStartStream(1, **kw)) or made[-1],
-        query_devices=lambda kind=None: {"max_output_channels": 2})
+        query_devices=lambda kind=None: {"max_output_channels": 2},
+        PortAudioError=FakePortAudioError)
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
     with pytest.raises(RuntimeError, match="device busy"):
         DuplexStream(CFG, lambda *a: None).run_forever()
@@ -446,3 +452,79 @@ def test_repeated_callback_errors_are_reported_again(capsys):
         eng.callback(synth_frame(4, 10).reshape(-1, 1), out, CFG.fft_size, None, None)
     err = capsys.readouterr().err
     assert "3 callback errors" in err and "6 callback errors" in err
+
+
+# ---------- Remaining items ("fix all") ----------
+
+def test_one_failing_handler_does_not_block_others(capsys):
+    class Boom:
+        def handle(self, motion):
+            raise RuntimeError("boom")
+    rec = Recorder()
+    eng = make_engine([Boom(), rec])
+    out = np.zeros((CFG.fft_size, 1), np.float32)
+    eng.callback(synth_frame(4, 10).reshape(-1, 1), out, CFG.fft_size, None, None)
+    assert len(rec.seen) == 1 and eng.errors == 1
+
+
+def fake_sd(stream_factory):
+    import types
+    return types.SimpleNamespace(
+        Stream=stream_factory,
+        query_devices=lambda kind=None: {"max_output_channels": 2},
+        PortAudioError=FakePortAudioError)
+
+
+def test_device_open_error_is_friendly(monkeypatch):
+    import sys
+    from airsnap.audio import AudioError, DuplexStream
+
+    def bad_stream(**kw):
+        raise FakePortAudioError("Invalid sample rate [PaErrorCode -9997]")
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd(bad_stream))
+    with pytest.raises(AudioError, match="cannot open audio devices at 48000 Hz"):
+        DuplexStream(CFG, lambda *a: None).run_forever()
+
+
+def test_cli_exits_1_with_message_on_audio_error(monkeypatch, capsys):
+    import sys
+    from airsnap.cli import main
+
+    def bad_stream(**kw):
+        raise FakePortAudioError("Invalid sample rate")
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd(bad_stream))
+    assert main([]) == 1
+    err = capsys.readouterr().err
+    assert "cannot open audio devices" in err and "Traceback" not in err
+
+
+def test_cli_exits_1_when_quartz_missing(monkeypatch, capsys):
+    import sys
+    from airsnap.cli import main
+    monkeypatch.setitem(sys.modules, "Quartz", None)  # import raises ImportError
+    assert main(["--scroll"]) == 1
+    assert "pip install -r requirements.txt" in capsys.readouterr().err
+
+
+def test_health_check_reports_pilot_lost_and_back(capsys):
+    from airsnap.app import HealthCheck
+    eng = make_engine([])
+    h = HealthCheck(eng)
+    out = np.zeros((CFG.fft_size, 1), np.float32)
+
+    def window(frame, n=10):
+        for _ in range(n):
+            eng.process(frame.reshape(-1, 1), out)
+
+    window(synth_frame()); h.tick(2.0)
+    assert h.state == "OK"
+    window(synth_frame()); h.tick(4.0)                   # no change: silent
+    window(np.zeros(CFG.fft_size, np.float32)); h.tick(6.0)
+    assert h.state == "NO_PILOT"
+    h.tick(8.0)                                          # no blocks at all
+    assert h.state == "NO_AUDIO"
+    window(synth_frame()); h.tick(10.0)
+    assert h.state == "OK"
+    o = capsys.readouterr()
+    assert o.out.count("Pilot OK") == 2
+    assert o.err.count("WARNING") == 2

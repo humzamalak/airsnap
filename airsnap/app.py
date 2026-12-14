@@ -13,34 +13,52 @@ from .tone import PilotTone
 
 
 class HealthCheck:
-    """Warns once, from the main thread, if the mic does not hear the pilot."""
+    """Checks, from the main thread, that the mic hears the pilot.
 
-    CHECK_AFTER_S = 2.0
+    Every CHECK_EVERY_S seconds it looks at the blocks of that window and
+    sets the state to OK, NO_PILOT or NO_AUDIO. It prints only when the
+    state changes, so a pilot lost mid-run (headphones plugged in, mic
+    taken by another app) is reported, and its return too.
+    """
+
+    CHECK_EVERY_S = 2.0
     MIN_HEARD_FRACTION = 0.5
 
     def __init__(self, engine: AirsnapEngine):
         self._engine = engine
-        self._done = False
+        self._next_check = self.CHECK_EVERY_S
+        self._blocks = 0
+        self._heard = 0
+        self.state = "UNKNOWN"
 
     def tick(self, elapsed: float) -> None:
-        if self._done or elapsed < self.CHECK_AFTER_S:
+        if elapsed < self._next_check:
             return
-        self._done = True
+        self._next_check = elapsed + self.CHECK_EVERY_S
         e = self._engine
-        if e.blocks == 0:
-            print("WARNING: no audio blocks received in 2 s. Check that the "
-                  "audio devices are free and Microphone permission is given.",
-                  file=sys.stderr)
+        blocks, heard = e.blocks - self._blocks, e.blocks_with_pilot - self._heard
+        self._blocks, self._heard = e.blocks, e.blocks_with_pilot
+        if blocks == 0:
+            new = "NO_AUDIO"
+        elif heard / blocks < self.MIN_HEARD_FRACTION:
+            new = "NO_PILOT"
+        else:
+            new = "OK"
+        if new == self.state:
             return
-        heard = e.blocks_with_pilot / e.blocks
-        if heard < self.MIN_HEARD_FRACTION:
+        self.state = new
+        if new == "NO_AUDIO":
+            print("WARNING: no audio blocks received. Check that the audio "
+                  "devices are free and Microphone permission is given.",
+                  file=sys.stderr)
+        elif new == "NO_PILOT":
             print(
-                f"WARNING: pilot heard in only {heard:.0%} of {e.blocks} blocks. "
+                f"WARNING: pilot heard in only {heard / blocks:.0%} of {blocks} blocks. "
                 "Check Microphone permission for your terminal, use the built-in "
                 "speakers and mic (not Bluetooth), raise volume or try --freq 18500.",
                 file=sys.stderr)
         else:
-            print(f"Pilot OK (heard in {heard:.0%} of blocks).")
+            print(f"Pilot OK (heard in {heard / blocks:.0%} of blocks).")
 
 
 class Airsnap:
